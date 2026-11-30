@@ -44,6 +44,7 @@ class structure_dict_mixin:
 
 class nvme_admin_command(Structure):
     _pack_ = 1
+    _layout_ = "ms"
     _fields_ = [("opcode", c_uint8),
                 ("flags", c_uint8),
                 ("cid", c_uint16),
@@ -64,12 +65,14 @@ class nvme_admin_command(Structure):
 
 class nvme_identify_controller_amzn_vs(Structure):
     _pack_ = 1
+    _layout_ = "ms"
     _fields_ = [("bdev", c_char * 32),  # block device name
                 ("_reserved0", c_char * (1024 - 32))]
 
 
 class nvme_identify_controller_psd(Structure):
     _pack_ = 1
+    _layout_ = "ms"
     _fields_ = [("mp", c_uint16),       # maximum power
                 ("_reserved0", c_uint16),
                 ("enlat", c_uint32),    # entry latency
@@ -83,6 +86,7 @@ class nvme_identify_controller_psd(Structure):
 
 class nvme_identify_controller(Structure):
     _pack_ = 1
+    _layout_ = "ms"
     _fields_ = [("vid", c_uint16),          # PCI Vendor ID
                 ("ssvid", c_uint16),        # PCI Subsystem Vendor ID
                 ("sn", c_char * 20),        # Serial Number
@@ -121,6 +125,7 @@ class nvme_identify_controller(Structure):
 
 class nvme_histogram_bin(Structure, structure_dict_mixin):
     _pack_ = 1
+    _layout_ = "ms"
     _fields_ = [("lower", c_uint64),
                 ("upper", c_uint64),
                 ("count", c_uint32),
@@ -132,6 +137,7 @@ class nvme_histogram_bin(Structure, structure_dict_mixin):
 
 class ebs_nvme_histogram(Structure, structure_dict_mixin):
     _pack_ = 1
+    _layout_ = "ms"
     _fields_ = [("num_bins", c_uint64),
                 ("bins", nvme_histogram_bin * 64)]
 
@@ -154,6 +160,7 @@ class ebs_nvme_histogram(Structure, structure_dict_mixin):
 
 class nvme_get_amzn_stats_logpage(Structure, structure_dict_mixin):
     _pack_ = 1
+    _layout_ = "ms"
     _fields_ = [("_magic", c_uint32),
                 ("_reserved0", c_char * 4),
                 ("total_read_ops", c_uint64),       # total number of read operations
