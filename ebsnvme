@@ -29,7 +29,12 @@ NVME_IOCTL_ADMIN_CMD = 0xC0484E41
 AMZN_NVME_EBS_MN = "Amazon Elastic Block Store"
 AMZN_NVME_STATS_LOGPAGE_ID = 0xD0
 AMZN_NVME_STATS_MAGIC = 0x3C23B510
+AMZN_NVME_HEALTH_STATUS_LOGPAGE_ID = 0xD1
+AMZN_NVME_HEALTH_STATUS_MAGIC = 0x3C23B510
 AMZN_NVME_VID = 0x1D0F
+
+NVME_SC_MASK = 0x7FF                # status code type + status code
+NVME_SC_INVALID_LOG_PAGE = 0x109    # SCT 1h, SC 09h
 
 
 class structure_dict_mixin:
@@ -152,6 +157,11 @@ class ebs_nvme_histogram(Structure, structure_dict_mixin):
             self.bins[i].to_human_readable()
 
 
+class ebs_volume_attachment_health(Structure, structure_dict_mixin):
+    _pack_ = 1
+    _fields_ = [("unhealthy", c_uint8, 1),
+                ("reserved", c_uint8, 7)]
+
 class nvme_get_amzn_stats_logpage(Structure, structure_dict_mixin):
     _pack_ = 1
     _fields_ = [("_magic", c_uint32),
@@ -167,13 +177,15 @@ class nvme_get_amzn_stats_logpage(Structure, structure_dict_mixin):
                 ("ec2_instance_ebs_performance_exceeded_iops", c_uint64), # time EC2 instance EBS IOPS limit was exceeded (in microseconds)
                 ("ec2_instance_ebs_performance_exceeded_tp", c_uint64),   # time EC2 instance EBS throughput limit was exceeded (in microseconds)
                 ("volume_queue_length", c_uint64),  # current volume queue length
-                ("_reserved1", c_char * 416),
+                ("volume_attachment_health_check", ebs_volume_attachment_health),  # volume attachment health check
+                ("_reserved1", c_char * 415),
                 ("read_io_latency_histogram", ebs_nvme_histogram), # histogram of read I/O latencies (in microseconds)
                 ("write_io_latency_histogram", ebs_nvme_histogram), # histogram of write I/O latencies (in microseconds)
                 ("_reserved2", c_char * 496)]
 
     def to_dict(self):
         dict = super(nvme_get_amzn_stats_logpage, self).to_dict()
+        dict["volume_attachment_health_check"] = "unhealthy" if self.volume_attachment_health_check.unhealthy else "healthy"
         dict["read_io_latency_histogram"] = self.read_io_latency_histogram.to_dict()
         dict["write_io_latency_histogram"] = self.write_io_latency_histogram.to_dict()
 
@@ -202,11 +214,49 @@ class nvme_get_amzn_stats_logpage(Structure, structure_dict_mixin):
 
         print("Queue Length (point in time): {0} \n".format(self.volume_queue_length))
 
+        print("Volume Attachment Health Check: {0}\n".format("unhealthy" if self.volume_attachment_health_check.unhealthy else "healthy"))
+
         print("Read IO Latency Histogram (us)")
         self.read_io_latency_histogram.to_human_readable()
 
         print("\nWrite IO Latency Histogram (us)")
         self.write_io_latency_histogram.to_human_readable()
+
+
+class ebs_maz_partition_health_status(Structure, structure_dict_mixin):
+    _pack_ = 1
+    _fields_ = [("magic", c_uint32),
+                ("version", c_uint32),
+                ("_status_bits", c_uint8),
+                ("_reserved0", c_uint8 * 3)]
+
+    FAILOVER_READINESS = {0: "READY", 1: "NOT_READY"}
+    REPLICATION_STATE = {0: "IN_SYNC", 1: "CATCHING_UP", 2: "OUT_OF_SYNC"}
+
+    @property
+    def failover_readiness(self):
+        return self._status_bits & 0x1
+
+    @property
+    def replication_data_state(self):
+        return (self._status_bits >> 1) & 0x3
+
+    def to_dict(self):
+        return {
+            "volume_failover_readiness": self.FAILOVER_READINESS.get(
+                self.failover_readiness, "UNKNOWN"),
+            "volume_data_replication_state": self.REPLICATION_STATE.get(
+                self.replication_data_state, "UNKNOWN"),
+        }
+
+    def to_json(self):
+        print(json.dumps(self.to_dict()))
+
+    def to_human_readable(self):
+        print("VolumeFailoverReadiness: {0}".format(
+            self.FAILOVER_READINESS.get(self.failover_readiness, "UNKNOWN")))
+        print("VolumeDataReplicationState: {0}".format(
+            self.REPLICATION_STATE.get(self.replication_data_state, "UNKNOWN")))
 
 
 class ebs_nvme_device:
@@ -217,7 +267,7 @@ class ebs_nvme_device:
 
         with open(self.device, "r") as dev:
             try:
-                ioctl(dev, NVME_IOCTL_ADMIN_CMD, admin_cmd)
+                return ioctl(dev, NVME_IOCTL_ADMIN_CMD, admin_cmd)
             except (OSError) as err:
                 print("Failed to issue nvme cmd, err: ", err)
                 sys.exit(1)
@@ -248,9 +298,10 @@ class ebs_nvme_device_stats(ebs_nvme_device):
 
         diff = nvme_get_amzn_stats_logpage()
         diff.volume_queue_length = curr.volume_queue_length
+        diff.volume_attachment_health_check = curr.volume_attachment_health_check
 
         for field, _ in nvme_get_amzn_stats_logpage._fields_:
-            if field.startswith('_') or field == "volume_queue_length":
+            if field.startswith('_') or field in ("volume_queue_length", "volume_attachment_health_check"):
                 continue
             if isinstance(getattr(self.prev, field), (int)):
                 setattr(diff, field, getattr(curr, field) - getattr(self.prev, field))
@@ -295,6 +346,39 @@ class ebs_nvme_device_stats(ebs_nvme_device):
         else:
             self._print_stats(self._query_stats_from_device(), json_format)
 
+class ebs_nvme_device_health(ebs_nvme_device):
+    def _query_health_from_device(self):
+        health = ebs_maz_partition_health_status()
+        admin_cmd = nvme_admin_command(
+            opcode=NVME_GET_LOG_PAGE,
+            addr=addressof(health),
+            alen=sizeof(health),
+            nsid=1,
+            cdw10=(AMZN_NVME_HEALTH_STATUS_LOGPAGE_ID |
+                   (((sizeof(health) // 4) - 1) << 16))
+        )
+        status = self._nvme_ioctl(admin_cmd)
+
+        if (status & NVME_SC_MASK) == NVME_SC_INVALID_LOG_PAGE:
+            raise IOError("[ERROR] Multi-AZ volume health metrics are not "
+                          "supported on device: {0}".format(self.device))
+        if status != 0:
+            raise IOError("[ERROR] Failed to get multi-AZ volume health "
+                          "metrics from {0}, NVMe status: 0x{1:x}".format(
+                              self.device, status))
+        if health.magic != AMZN_NVME_HEALTH_STATUS_MAGIC:
+            raise TypeError("[ERROR] Not an EBS device: {0}".format(self.device))
+
+        return health
+
+    def get_health(self, json_format=False):
+        health = self._query_health_from_device()
+        if json_format:
+            health.to_json()
+        else:
+            health.to_human_readable()
+
+
 class ebs_nvme_device_id(ebs_nvme_device):
     def get_id(self, volume=False, block_dev=False, udev=False):
         id_ctrl = self._query_id_ctrl_from_device()
@@ -319,7 +403,7 @@ class ebs_nvme_device_id(ebs_nvme_device):
         self._nvme_ioctl(admin_cmd)
 
         if id_ctrl.vid != AMZN_NVME_VID or id_ctrl.mn.decode().strip() != AMZN_NVME_EBS_MN:
-            raise TypeError("[ERROR] Not an EBS device: ", self.device)
+            raise TypeError("[ERROR] Not an EBS device: {0}".format(self.device))
 
         return id_ctrl
 
@@ -364,6 +448,11 @@ if __name__ == "__main__":
     id_parser.add_argument("-u", "--udev", action="store_true",
                            help="Output data in format suitable for udev rules")
 
+    health_parser = cmd_parser.add_parser("multi-az-volume-health-metrics", help="Get multi-AZ volume health metrics")
+    health_parser.add_argument("device", help="Device to query")
+    health_parser.add_argument("-j", "--json", action="store_true",
+                               help="Output in json format")
+
     args = parser.parse_args()
 
     try:
@@ -374,6 +463,10 @@ if __name__ == "__main__":
         elif args.cmd == "id":
             id_info = ebs_nvme_device_id(args.device)
             id_info.get_id(volume=args.volume, block_dev=args.block_dev, udev=args.udev)
+
+        elif args.cmd == "multi-az-volume-health-metrics":
+            health = ebs_nvme_device_health(args.device)
+            health.get_health(json_format=args.json)
     except (IOError, TypeError) as err:
         print(err, file=sys.stderr)
         sys.exit(1)
