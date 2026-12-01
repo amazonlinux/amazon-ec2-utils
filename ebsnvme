@@ -178,7 +178,9 @@ class nvme_get_amzn_stats_logpage(Structure, structure_dict_mixin):
                 ("ec2_instance_ebs_performance_exceeded_tp", c_uint64),   # time EC2 instance EBS throughput limit was exceeded (in microseconds)
                 ("volume_queue_length", c_uint64),  # current volume queue length
                 ("volume_attachment_health_check", ebs_volume_attachment_health),  # volume attachment health check
-                ("_reserved1", c_char * 415),
+                ("_reserved1a", c_char * 31),
+                ("trim_ops", c_uint64),              # cumulative TRIM operations count
+                ("_reserved1b", c_char * 376),
                 ("read_io_latency_histogram", ebs_nvme_histogram), # histogram of read I/O latencies (in microseconds)
                 ("write_io_latency_histogram", ebs_nvme_histogram), # histogram of write I/O latencies (in microseconds)
                 ("_reserved2", c_char * 496)]
@@ -186,6 +188,7 @@ class nvme_get_amzn_stats_logpage(Structure, structure_dict_mixin):
     def to_dict(self):
         dict = super(nvme_get_amzn_stats_logpage, self).to_dict()
         dict["volume_attachment_health_check"] = "unhealthy" if self.volume_attachment_health_check.unhealthy else "healthy"
+        dict["trim_ops"] = self.trim_ops
         dict["read_io_latency_histogram"] = self.read_io_latency_histogram.to_dict()
         dict["write_io_latency_histogram"] = self.write_io_latency_histogram.to_dict()
 
@@ -215,6 +218,7 @@ class nvme_get_amzn_stats_logpage(Structure, structure_dict_mixin):
         print("Queue Length (point in time): {0} \n".format(self.volume_queue_length))
 
         print("Volume Attachment Health Check: {0}\n".format("unhealthy" if self.volume_attachment_health_check.unhealthy else "healthy"))
+        print("Trim Operations: {0}\n".format(self.trim_ops))
 
         print("Read IO Latency Histogram (us)")
         self.read_io_latency_histogram.to_human_readable()
