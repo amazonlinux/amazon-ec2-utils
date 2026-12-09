@@ -360,11 +360,11 @@ class ebs_nvme_device_health(ebs_nvme_device):
         status = self._nvme_ioctl(admin_cmd)
 
         if (status & NVME_SC_MASK) == NVME_SC_INVALID_LOG_PAGE:
-            raise IOError("[ERROR] Multi-AZ volume health metrics are not "
+            raise IOError("[ERROR] Multi-AZ volume health stats are not "
                           "supported on device: {0}".format(self.device))
         if status != 0:
             raise IOError("[ERROR] Failed to get multi-AZ volume health "
-                          "metrics from {0}, NVMe status: 0x{1:x}".format(
+                          "stats from {0}, NVMe status: 0x{1:x}".format(
                               self.device, status))
         if health.magic != AMZN_NVME_HEALTH_STATUS_MAGIC:
             raise TypeError("[ERROR] Not an EBS device: {0}".format(self.device))
@@ -448,7 +448,7 @@ if __name__ == "__main__":
     id_parser.add_argument("-u", "--udev", action="store_true",
                            help="Output data in format suitable for udev rules")
 
-    health_parser = cmd_parser.add_parser("multi-az-volume-health-metrics", help="Get multi-AZ volume health metrics")
+    health_parser = cmd_parser.add_parser("multi-az-volume-health-stats", help="Get multi-AZ volume health stats")
     health_parser.add_argument("device", help="Device to query")
     health_parser.add_argument("-j", "--json", action="store_true",
                                help="Output in json format")
@@ -464,7 +464,7 @@ if __name__ == "__main__":
             id_info = ebs_nvme_device_id(args.device)
             id_info.get_id(volume=args.volume, block_dev=args.block_dev, udev=args.udev)
 
-        elif args.cmd == "multi-az-volume-health-metrics":
+        elif args.cmd == "multi-az-volume-health-stats":
             health = ebs_nvme_device_health(args.device)
             health.get_health(json_format=args.json)
     except (IOError, TypeError) as err:
